@@ -1,0 +1,24 @@
+# Godot 4 cache & local builds
+.godot/
+build/
+*.apk
+*.aab
+*.idsig
+*.keystore
+*.jks
+*.tmp
+
+# Local generation/QA scratch (never needed to build the game)
+scratch/
+
+# Temp debug scripts
+test_*.gd
+test_*.tscn
+test_*.gd.uid
+capture_*.gd
+capture_*.tscn
+capture_*.gd.uid
+
+# OS junk
+.DS_Store
+Thumbs.db

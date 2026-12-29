@@ -1,0 +1,126 @@
+name: Build Android APK
+
+on:
+  push:
+    branches: ["main"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  GODOT_VERSION: "4.8"
+  GODOT_TAG: "4.8-stable"
+  GODOT_TEMPLATE_DIR: "4.8.stable"
+  EXPORT_NAME: "ShinobiDuo.apk"
+
+jobs:
+  build-android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Cache Godot binary and export templates
+        id: cache-godot
+        uses: actions/cache@v4
+        with:
+          path: |
+            /opt/godot
+            ~/.local/share/godot/export_templates/${{ env.GODOT_TEMPLATE_DIR }}
+          key: godot-${{ env.GODOT_TAG }}-android
+
+      - name: Download Godot 4.8 and export templates
+        if: steps.cache-godot.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          sudo mkdir -p /opt/godot
+          sudo chown -R "$USER:$USER" /opt/godot
+
+          echo "Downloading Godot editor..."
+          curl -sSL -o /tmp/godot.zip \
+            "https://github.com/godotengine/godot/releases/download/${GODOT_TAG}/Godot_v${GODOT_TAG}_linux.x86_64.zip"
+          unzip -q /tmp/godot.zip -d /opt/godot
+          mv /opt/godot/Godot_v${GODOT_TAG}_linux.x86_64 /opt/godot/godot
+          chmod +x /opt/godot/godot
+          rm -f /tmp/godot.zip
+
+          echo "Downloading Godot export templates..."
+          curl -sSL -o /tmp/templates.tpz \
+            "https://github.com/godotengine/godot/releases/download/${GODOT_TAG}/Godot_v${GODOT_TAG}_export_templates.tpz"
+          mkdir -p /tmp/templates_unpack
+          unzip -q /tmp/templates.tpz -d /tmp/templates_unpack
+          mkdir -p "$HOME/.local/share/godot/export_templates/${GODOT_TEMPLATE_DIR}"
+          mv /tmp/templates_unpack/templates/* "$HOME/.local/share/godot/export_templates/${GODOT_TEMPLATE_DIR}/"
+          rm -rf /tmp/templates.tpz /tmp/templates_unpack
+
+          ls -lh /opt/godot/godot
+          ls -1 "$HOME/.local/share/godot/export_templates/${GODOT_TEMPLATE_DIR}" | head -n 20
+
+      - name: Ensure Android SDK tools and debug keystore
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "SDK_ROOT=$SDK_ROOT"
+          yes | "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$SDK_ROOT" --licenses > /dev/null
+          "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$SDK_ROOT" \
+            "platform-tools" "build-tools;35.0.0" "platforms;android-35" > /dev/null
+
+          mkdir -p "$HOME/.android"
+          if [ ! -f "$HOME/.android/debug.keystore" ]; then
+            keytool -genkeypair -v \
+              -keystore "$HOME/.android/debug.keystore" \
+              -storepass android -alias androiddebugkey -keypass android \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+          mkdir -p "$HOME/.config/godot"
+          cat > "$HOME/.config/godot/editor_settings-4.8.tres" <<EOF
+          [gd_resource type="EditorSettings" format=3]
+
+          [resource]
+          export/android/android_sdk_path = "${SDK_ROOT}"
+          export/android/java_sdk_path = "${JAVA_HOME}"
+          export/android/debug_keystore = "${HOME}/.android/debug.keystore"
+          export/android/debug_keystore_user = "androiddebugkey"
+          export/android/debug_keystore_pass = "android"
+          EOF
+
+      - name: Import Godot project assets
+        run: |
+          set -euo pipefail
+          /opt/godot/godot --headless --path "$PWD" --import --quit
+
+      - name: Export Android APK
+        run: |
+          set -euo pipefail
+          mkdir -p build
+          /opt/godot/godot --headless --path "$PWD" --export-debug "Android" "build/${EXPORT_NAME}"
+          ls -lh "build/${EXPORT_NAME}"
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ShinobiDuo-Android-APK
+          path: build/${{ env.EXPORT_NAME }}
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish latest GitHub Release for direct phone download
+        if: github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: "Shinobi Duo APK (Latest)"
+          body: "Tải trực tiếp file `ShinobiDuo.apk` về điện thoại Android (arm64-v8a) và cài đặt. Bật *Cài đặt ứng dụng không xác định* nếu Android hỏi."
+          files: build/${{ env.EXPORT_NAME }}
+          make_latest: true
